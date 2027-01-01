@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math/rand"
 	"os"
@@ -402,43 +403,7 @@ func main() {
 		}
 	}
 
-	// Output reader routine throughputs
-	fmt.Println("Reader performance:")
-	//pathThroughputTotals := make(map[string]float64)
-	pathThroughputGrandTotal := 0.0
-	for _, rc := range readerConfigs {
-		fmt.Printf("[%d] %s: %0.2f MiB/sec.\n", rc.ID, rc.ReaderPath, float64(rc.ThroughputBytes)/MiB/rc.ThroughputTime.Seconds())
-		//pathThroughputTotals[rc.ReaderPath] = float64(rc.ThroughputBytes) / MiB / rc.ThroughputTime.Seconds()
-		pathThroughputGrandTotal += float64(rc.ThroughputBytes) / MiB / rc.ThroughputTime.Seconds()
-		//for _, v := range ioPaths {
-		//	if strings.HasPrefix(rc.ReaderPath, v) {
-		//		pathThroughputTotals[v] += float64(rc.ThroughputBytes) / MiB / rc.ThroughputTime.Seconds()
-		//	}
-		//}
-	}
-	//for k, v := range pathThroughputTotals {
-	//	fmt.Printf("%s: %0.2f MiB/sec.\n", k, v)
-	//}
-	fmt.Printf("Read Total: %0.2f MiB/sec.\n", pathThroughputGrandTotal)
-
-	// Output writer routine throughputs
-	fmt.Println("Writer performance:")
-	//pathThroughputTotals = make(map[string]float64)
-	pathThroughputGrandTotal = 0.0
-	for _, wc := range writerConfigs {
-		fmt.Printf("[%d] %s: %0.2f MiB/sec.\n", wc.ID, wc.WriterPath, float64(wc.ThroughputBytes)/MiB/wc.ThroughputTime.Seconds())
-		//pathThroughputTotals[wc.WriterPath] = float64(wc.ThroughputBytes) / MiB / wc.ThroughputTime.Seconds()
-		pathThroughputGrandTotal += float64(wc.ThroughputBytes) / MiB / wc.ThroughputTime.Seconds()
-		//for _, v := range ioPaths {
-		//	//if strings.HasPrefix(wc.WriterPath, v) {
-		//	//	pathThroughputTotals[v] += float64(wc.ThroughputBytes) / MiB / wc.ThroughputTime.Seconds()
-		//	//}
-		//}
-	}
-	//for k, v := range pathThroughputTotals {
-	//	fmt.Printf("%s: %0.2f MiB/sec.\n", k, v)
-	//}
-	fmt.Printf("Write Total: %0.2f MiB/sec.\n", pathThroughputGrandTotal)
+	printPerformance(os.Stdout, ioPaths, readerConfigs, writerConfigs)
 
 	if cliRecordLatency != "" && ioStatsResults != nil {
 		if Verbose {
@@ -448,4 +413,60 @@ func main() {
 			log.Printf("ERROR: Unable to save IO latency stats. %s\n", err)
 		}
 	}
+}
+
+func printPerformance(out io.Writer, paths []string, readers []*ReaderConfig, writers []*WriterConfig) {
+	fmt.Fprintln(out, "Reader performance:")
+	reads := performanceReport{out: out, totals: make(map[string]float64)}
+	for _, rc := range readers {
+		reads.worker(rc.ReaderPath, rc.ID, rc.ThroughputBytes, rc.ThroughputTime)
+	}
+	reads.summary(paths, "Read")
+
+	fmt.Fprintln(out, "Writer performance:")
+	writes := performanceReport{out: out, totals: make(map[string]float64)}
+	for _, wc := range writers {
+		writes.worker(wc.WriterPath, wc.ID, wc.ThroughputBytes, wc.ThroughputTime)
+	}
+	writes.summary(paths, "Write")
+}
+
+type performanceReport struct {
+	out      io.Writer
+	lastFile string
+	totals   map[string]float64
+}
+
+func (r *performanceReport) worker(file string, id int, bytes int64, elapsed time.Duration) {
+	// Configs are appended in file order, regardless of when each worker finishes.
+	if file != r.lastFile {
+		fmt.Fprintf(r.out, "%s:\n", file)
+		r.lastFile = file
+	}
+	if elapsed <= 0 {
+		fmt.Fprintf(r.out, "  [%d] n/a\n", id)
+		return
+	}
+	rate := float64(bytes) / MiB / elapsed.Seconds()
+	fmt.Fprintf(r.out, "  [%d] %.2f MiB/sec.\n", id, rate)
+
+	parent := path.Dir(file)
+	if file == "/dev/zero" || file == "/dev/null" {
+		parent = file
+	}
+	r.totals[parent] += rate
+}
+
+func (r *performanceReport) summary(paths []string, label string) {
+	var total float64
+	for _, dir := range paths {
+		key := path.Clean(dir)
+		if rate, ok := r.totals[key]; ok {
+			fmt.Fprintf(r.out, "%s: %.2f MiB/sec.\n", dir, rate)
+			total += rate
+			// Different CLI spellings can refer to the same cleaned path.
+			delete(r.totals, key)
+		}
+	}
+	fmt.Fprintf(r.out, "%s Total: %.2f MiB/sec.\n", label, total)
 }

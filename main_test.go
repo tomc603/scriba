@@ -1,8 +1,74 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestPrintPerformance(t *testing.T) {
+	paths := []string{"vol/", "vol2", "vol/nested", "./vol"}
+	readers := []*ReaderConfig{
+		{ReaderPath: "vol/scriba.0.data", ID: 0, ThroughputBytes: 3 * MiB, ThroughputTime: 2 * time.Second},
+		{ReaderPath: "vol/scriba.0.data", ID: 1, ThroughputBytes: MiB, ThroughputTime: time.Second},
+		{ReaderPath: "vol/scriba.1.data", ID: 0, ThroughputBytes: MiB, ThroughputTime: 500 * time.Millisecond},
+		{ReaderPath: "vol2/scriba.0.data", ThroughputBytes: 6 * MiB, ThroughputTime: time.Second},
+		{ReaderPath: "vol/nested/scriba.0.data", ThroughputBytes: 4 * MiB, ThroughputTime: time.Second},
+	}
+	// Sum the rates before rounding them for display.
+	writers := []*WriterConfig{
+		{WriterPath: "vol2/scriba.0.data", ID: 0, ThroughputBytes: MiB, ThroughputTime: 3 * time.Second},
+		{WriterPath: "vol2/scriba.0.data", ID: 1, ThroughputBytes: MiB, ThroughputTime: 3 * time.Second},
+	}
+	var out strings.Builder
+	printPerformance(&out, paths, readers, writers)
+	const want = `Reader performance:
+vol/scriba.0.data:
+  [0] 1.50 MiB/sec.
+  [1] 1.00 MiB/sec.
+vol/scriba.1.data:
+  [0] 2.00 MiB/sec.
+vol2/scriba.0.data:
+  [0] 6.00 MiB/sec.
+vol/nested/scriba.0.data:
+  [0] 4.00 MiB/sec.
+vol/: 4.50 MiB/sec.
+vol2: 6.00 MiB/sec.
+vol/nested: 4.00 MiB/sec.
+Read Total: 14.50 MiB/sec.
+Writer performance:
+vol2/scriba.0.data:
+  [0] 0.33 MiB/sec.
+  [1] 0.33 MiB/sec.
+vol2: 0.67 MiB/sec.
+Write Total: 0.67 MiB/sec.
+`
+	if out.String() != want {
+		t.Errorf("unexpected performance report:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestPrintPerformanceDevices(t *testing.T) {
+	readers := []*ReaderConfig{
+		{ReaderPath: "/dev/zero", ThroughputBytes: MiB, ThroughputTime: time.Second},
+	}
+	writers := []*WriterConfig{
+		{WriterPath: "/dev/null", ID: 0},
+		{WriterPath: "/dev/null", ID: 1, ThroughputBytes: 2 * MiB, ThroughputTime: time.Second},
+	}
+	var out strings.Builder
+	printPerformance(&out, []string{"/dev/zero", "/dev/null"}, readers, writers)
+	for _, line := range []string{
+		"/dev/zero: 1.00 MiB/sec.",
+		"[0] n/a",
+		"/dev/null: 2.00 MiB/sec.",
+		"Write Total: 2.00 MiB/sec.",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("missing %q in report:\n%s", line, out.String())
+		}
+	}
+}
 
 func TestSizeHumanizer(t *testing.T) {
 	// Values are humanized to the next magnitude only when it is greater than
